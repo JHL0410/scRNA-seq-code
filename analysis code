@@ -1,0 +1,85 @@
+library(Seurat)
+library(tidyverse)
+library(ggplot2)
+library(pheatmap)
+library(dplyr)
+
+# Data normalization and merging
+rna1 <- Read10X(data.dir = "./RNA1.filtered_feature_bc_matrix/")
+rna2 <- Read10X(data.dir = "./RNA2.filtered_feature_bc_matrix/")
+rna3 <- Read10X(data.dir = "./RNA3.filtered_feature_bc_matrix/")
+rna11 <- CreateSeuratObject(counts = rna1, project = "rna1", min.cells = 10, min.features = 850)
+rna22 <- CreateSeuratObject(counts = rna2, project = "rna2", min.cells = 10, min.features = 850)
+rna33 <- CreateSeuratObject(counts = rna3, project = "rna3", min.cells = 10, min.features = 850)
+sample_list1 <- c(rna11, rna22, rna33)
+
+for (i in 1:length(sample_list1)) {
+    sample_list1[[i]] <- NormalizeData(sample_list1[[i]])
+    sample_list1[[i]] <- FindVariableFeatures(sample_list1[[i]], selection.method = "vst")
+}
+
+# Data integration
+scRNA.anchors1 <- FindIntegrationAnchors(object.list = sample_list1)
+scRNA_rds <- IntegrateData(anchorset = scRNA.anchors1)
+
+# Dimensionality reduction and clustering
+d <- 30
+r <- 0.2
+
+rds1 <- scRNA_rds
+rds1 <- ScaleData(rds1, verbose = FALSE)
+rds1 <- RunPCA(rds1, verbose = FALSE)
+rds1 <- FindNeighbors(rds1, dims = 1:d, verbose = FALSE)    
+rds1 <- FindClusters(rds1, resolution = r, verbose = FALSE)
+rds1 <- RunUMAP(rds1, reduction = "pca", dims = 1:d, verbose = FALSE)
+rds1 <- RunTSNE(rds1, reduction = "pca", dims = 1:d, verbose = FALSE, check_duplicates = FALSE)
+
+# Differential expression analysis
+markers <- FindAllMarkers(pbmc31_se, only.pos = TRUE, min.pct = 0.25, logfc.threshold = 0.25)
+
+# Marker gene dot plot
+top10 <- markers %>% group_by(cluster) %>% top_n(n = 10, wt = avg_log2FC)
+p1 <- DotPlot(rds, features = unique(top10$gene))
+
+# Marker gene UMAP plot
+p2 <- FeaturePlot(rds, features = top10, reduction = "umap", cols = c("lightgrey", "red"), label = TRUE)
+
+# Heatmap showing correlation and differences between cell types from three samples
+
+# Cell type counts and proportions for three samples
+data02 <- data.frame("seurat_clusters" = rds02@meta.data$seurat_clusters, "sample" = rds02@meta.data$orig.ident, "barcode" = rownames(rds02@meta.data))
+
+data_summary02 <- data02 %>%
+  group_by(sample, seurat_clusters) %>%
+  summarise(count = n()) %>%
+  ungroup() %>%
+  group_by(sample) %>%
+  mutate(total = sum(count), percent = (count / total) * 100)
+
+# Plot for proportions
+p3 <- ggplot(data_summary02, aes(x = sample, y = percent, fill = seurat_clusters)) +
+  geom_bar(stat = "identity", position = "stack") +
+  labs(x = "Sample", y = "Percentage", fill = "clusters") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Plot for counts
+p4 <- ggplot(data_summary02, aes(x = sample, y = count, fill = seurat_clusters)) +
+  geom_bar(stat = "identity", position = "stack") +
+  labs(x = "Sample", y = "Percentage", fill = "clusters") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Save plots
+ggsave(paste("./top10_dot_plot.png", sep = "_"), plot = p1, width = 10, height = 10)
+ggsave(paste("./top10_umap_plot.png", sep = "_"), plot = p2, width = 10, height = 10)
+ggsave(paste("./top10_dot_plot.pdf", sep = "_"), plot = p1, width = 10, height = 10)
+ggsave(paste("./top10_umap_plot.pdf", sep = "_"), plot = p2, width = 10, height = 10)
+
+ggsave(paste("./cluster_Percentage_bar_plot.png", sep = "_"), plot = p3, width = 5, height = 10)
+ggsave(paste("./cluster_bar_plot.png", sep = "_"), plot = p4, width = 5, height = 10)
+ggsave(paste("./cluster_Percentage_bar_plot.pdf", sep = "_"), plot = p3, width = 5, height = 10)
+ggsave(paste("./cluster_bar_plot.pdf", sep = "_"), plot = p4, width = 5, height = 10)
+
+# Save summary data to a file
+write.table(data_summary02, "cluster_Percentage.xls", quote = FALSE, sep = "\t", row.names = FALSE)
